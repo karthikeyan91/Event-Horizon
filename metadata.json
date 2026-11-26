@@ -1,0 +1,6 @@
+{
+  "name": "Event Horizon Lab",
+  "description": "Interactive relativistic black hole simulator featuring real-time ray marching shaders, physics-based gravitational lensing, dynamic event horizon parameters, and a 3D geodesic photon shooter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
