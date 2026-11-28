@@ -8,6 +8,8 @@ import { BlackHoleCanvas } from './components/BlackHoleCanvas';
 import { ControlDock, DockTab } from './components/ControlDock';
 import { MilkyWayCanvas } from './components/MilkyWayCanvas';
 import { MilkyWayDock, MilkyWayDockTab } from './components/MilkyWayDock';
+import { SolarSystemCanvas } from './components/SolarSystemCanvas';
+import { SolarSystemDock, SolarSystemDockTab } from './components/SolarSystemDock';
 import { SceneMode, TopTelemetryBar } from './components/TopTelemetryBar';
 import { BinaryMergerState } from './physics/binaryMerger';
 import {
@@ -31,12 +33,21 @@ import {
   MilkyWayPreset,
 } from './physics/milkyWay';
 import {
+  DEFAULT_SOLAR_SYSTEM_PARAMS,
+  getSolarBodyById,
+  PlanetId,
+  SOLAR_SYSTEM_CAMERA_PRESETS,
+  SolarSystemCameraPreset,
+  SolarSystemParams,
+} from './physics/solarSystem';
+import {
   BlackHoleEngine,
   DraggedShooterAngles,
   ShooterConfig,
   ShooterDragMode,
 } from './scene/BlackHoleEngine';
 import { MilkyWayEngine } from './scene/MilkyWayEngine';
+import { SolarSystemTelemetry } from './scene/SolarSystemEngine';
 
 const DEFAULT_SHOOTER_CONFIG: ShooterConfig = {
   enabled: false,
@@ -76,6 +87,17 @@ export default function App() {
   const [mwCameraId, setMwCameraId] = useState<string | null>(MILKY_WAY_CAMERA_PRESETS[0].id);
   const [galaxyMergerState, setGalaxyMergerState] = useState<GalaxyMergerState | null>(null);
 
+  // Solar System state
+  const [solarParams, setSolarParams] = useState<SolarSystemParams>(DEFAULT_SOLAR_SYSTEM_PARAMS);
+  const [solarTab, setSolarTab] = useState<SolarSystemDockTab>('planets');
+  const [solarCameraPreset, setSolarCameraPreset] = useState<SolarSystemCameraPreset | null>(
+    SOLAR_SYSTEM_CAMERA_PRESETS[0]
+  );
+  const [solarCameraId, setSolarCameraId] = useState<string | null>(
+    SOLAR_SYSTEM_CAMERA_PRESETS[0].id
+  );
+  const [solarTelemetry, setSolarTelemetry] = useState<SolarSystemTelemetry | null>(null);
+
   // Interstellar Docking BGM state
   const [bgmPlaying, setBgmPlaying] = useState(false);
   const [bgmVolume, setBgmVolume] = useState(0.68);
@@ -100,6 +122,12 @@ export default function App() {
 
   // Dynamically modulate pipe organ tension with active scene parameters
   useEffect(() => {
+    if (sceneMode === 'solarsystem') {
+      const speedFactor = Math.min(0.35, (solarParams.timeScaleDaysPerSec / 120) * 0.35);
+      const cometBoost = solarParams.showComet ? 0.2 : 0;
+      bgmRef.current?.setIntensity(Math.min(1, 0.34 + speedFactor + cometBoost));
+      return;
+    }
     if (sceneMode === 'milkyway') {
       const tidalBoost =
         mwParams.andromedaMerger && galaxyMergerState
@@ -121,6 +149,8 @@ export default function App() {
     mwParams.coreBrightness,
     mwParams.andromedaMerger,
     galaxyMergerState,
+    solarParams.timeScaleDaysPerSec,
+    solarParams.showComet,
   ]);
 
   useEffect(() => {
@@ -146,6 +176,10 @@ export default function App() {
 
   const metrics = useMemo(() => computeBlackHoleMetrics(params), [params]);
   const milkyWayMetrics = useMemo(() => computeMilkyWayMetrics(mwParams), [mwParams]);
+  const solarFocusedBody = useMemo(
+    () => getSolarBodyById(solarParams.focusedBodyId),
+    [solarParams.focusedBodyId]
+  );
 
   const handleEngineReady = useCallback((engine: BlackHoleEngine) => {
     engineRef.current = engine;
@@ -298,8 +332,31 @@ export default function App() {
     setMwCameraPreset({ ...preset });
   }, []);
 
+  // Solar System handlers
+  const handleUpdateSolarParam = useCallback(
+    <K extends keyof SolarSystemParams>(key: K, value: SolarSystemParams[K]) => {
+      setSolarParams((prev) => ({ ...prev, [key]: value }));
+    },
+    []
+  );
+
+  const handleSelectSolarBody = useCallback((bodyId: PlanetId) => {
+    setSolarParams((prev) => ({ ...prev, focusedBodyId: bodyId }));
+    setSolarCameraId(bodyId === 'sun' ? 'overview' : null);
+  }, []);
+
+  const handleSelectSolarCamera = useCallback((preset: SolarSystemCameraPreset) => {
+    setSolarCameraId(preset.id);
+    if (preset.focusBodyId) {
+      setSolarParams((prev) => ({ ...prev, focusedBodyId: preset.focusBodyId! }));
+    }
+    setSolarCameraPreset({ ...preset });
+  }, []);
+
   const handleTogglePause = useCallback(() => {
-    if (sceneModeRef.current === 'milkyway') {
+    if (sceneModeRef.current === 'solarsystem') {
+      setSolarParams((prev) => ({ ...prev, paused: !prev.paused }));
+    } else if (sceneModeRef.current === 'milkyway') {
       setMwParams((prev) => ({ ...prev, paused: !prev.paused }));
     } else {
       setParams((prev) => ({ ...prev, paused: !prev.paused }));
@@ -307,6 +364,12 @@ export default function App() {
   }, []);
 
   const handleResetAll = useCallback(() => {
+    if (sceneModeRef.current === 'solarsystem') {
+      setSolarParams(DEFAULT_SOLAR_SYSTEM_PARAMS);
+      setSolarCameraId(SOLAR_SYSTEM_CAMERA_PRESETS[0].id);
+      setSolarCameraPreset({ ...SOLAR_SYSTEM_CAMERA_PRESETS[0] });
+      return;
+    }
     if (sceneModeRef.current === 'milkyway') {
       setMwParams(DEFAULT_MILKY_WAY_PARAMS);
       setMwPresetId(MILKY_WAY_PRESETS[0].id);
@@ -356,7 +419,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleToggleBgm, handleTogglePause, handleToggleShooterVisible]);
 
-  const activePaused = sceneMode === 'milkyway' ? mwParams.paused : params.paused;
+  const activePaused =
+    sceneMode === 'solarsystem'
+      ? solarParams.paused
+      : sceneMode === 'milkyway'
+        ? mwParams.paused
+        : params.paused;
 
   return (
     <main
@@ -372,6 +440,8 @@ export default function App() {
       data-merger-phase={binaryState?.phase ?? 'none'}
       data-galaxy-merger={mwParams.andromedaMerger ? 'true' : 'false'}
       data-galaxy-merger-phase={galaxyMergerState?.phase ?? 'none'}
+      data-solar-focus={solarParams.focusedBodyId}
+      data-solar-comet={solarParams.showComet ? 'true' : 'false'}
     >
       {sceneMode === 'blackhole' ? (
         <BlackHoleCanvas
@@ -387,13 +457,20 @@ export default function App() {
           onMergerCoalescence={handleMergerCoalescence}
           activeCameraPreset={activeCameraPreset}
         />
-      ) : (
+      ) : sceneMode === 'milkyway' ? (
         <MilkyWayCanvas
           params={mwParams}
           activeCameraPreset={mwCameraPreset}
           onEngineReady={handleMwEngineReady}
           onMergerStateUpdated={setGalaxyMergerState}
           onCameraInteraction={() => setMwCameraId(null)}
+        />
+      ) : (
+        <SolarSystemCanvas
+          params={solarParams}
+          activeCameraPreset={solarCameraPreset}
+          onTelemetryUpdated={setSolarTelemetry}
+          onCameraInteraction={() => setSolarCameraId(null)}
         />
       )}
 
@@ -402,6 +479,9 @@ export default function App() {
         onSceneModeChange={setSceneMode}
         metrics={metrics}
         milkyWayMetrics={milkyWayMetrics}
+        solarFocusedBody={solarFocusedBody}
+        solarTelemetry={solarTelemetry}
+        solarPlanetScale={solarParams.planetScale}
         spin={params.spin}
         lensingStrength={params.lensingStrength}
         binaryMerger={params.binaryMerger}
@@ -449,7 +529,7 @@ export default function App() {
           onBgmVolumeChange={setBgmVolume}
           onBgmModeChange={setBgmMode}
         />
-      ) : (
+      ) : sceneMode === 'milkyway' ? (
         <MilkyWayDock
           activeTab={mwTab}
           onTabChange={setMwTab}
@@ -465,6 +545,24 @@ export default function App() {
           onReplayMerger={handleReplayGalaxyMerger}
           activeCameraId={mwCameraId}
           onSelectCamera={handleSelectMwCamera}
+          bgmPlaying={bgmPlaying}
+          bgmVolume={bgmVolume}
+          bgmMode={bgmMode}
+          onToggleBgm={handleToggleBgm}
+          onBgmVolumeChange={setBgmVolume}
+          onBgmModeChange={setBgmMode}
+        />
+      ) : (
+        <SolarSystemDock
+          activeTab={solarTab}
+          onTabChange={setSolarTab}
+          collapsed={dockCollapsed}
+          onToggleCollapse={() => setDockCollapsed((prev) => !prev)}
+          params={solarParams}
+          onUpdateParam={handleUpdateSolarParam}
+          onSelectBody={handleSelectSolarBody}
+          activeCameraId={solarCameraId}
+          onSelectCamera={handleSelectSolarCamera}
           bgmPlaying={bgmPlaying}
           bgmVolume={bgmVolume}
           bgmMode={bgmMode}

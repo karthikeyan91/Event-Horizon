@@ -1,16 +1,21 @@
-import { Eye, EyeOff, Orbit, Pause, Play, RotateCcw, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { Eye, EyeOff, Orbit, Pause, Play, RotateCcw, Sparkles, Sun, Volume2, VolumeX } from 'lucide-react';
 import { BinaryMergerState } from '../physics/binaryMerger';
 import { BlackHoleMetrics } from '../physics/blackHolePhysics';
 import { GalaxyMergerState } from '../physics/galaxyMerger';
 import { MilkyWayMetrics } from '../physics/milkyWay';
+import { CelestialBodySpec } from '../physics/solarSystem';
+import { SolarSystemTelemetry } from '../scene/SolarSystemEngine';
 
-export type SceneMode = 'blackhole' | 'milkyway';
+export type SceneMode = 'blackhole' | 'milkyway' | 'solarsystem';
 
 interface TopTelemetryBarProps {
   sceneMode: SceneMode;
   onSceneModeChange: (mode: SceneMode) => void;
   metrics: BlackHoleMetrics;
   milkyWayMetrics: MilkyWayMetrics;
+  solarFocusedBody: CelestialBodySpec;
+  solarTelemetry: SolarSystemTelemetry | null;
+  solarPlanetScale: number;
   spin: number;
   lensingStrength: number;
   binaryMerger: boolean;
@@ -54,11 +59,21 @@ function formatGalaxyMergerPhase(phase: GalaxyMergerState['phase']): {
   }
 }
 
+function formatOrbitalPeriod(days: number): string {
+  if (days >= 1000) {
+    return `${(days / 365.25).toFixed(1)} yr`;
+  }
+  return `${Math.round(days)} d`;
+}
+
 export function TopTelemetryBar({
   sceneMode,
   onSceneModeChange,
   metrics,
   milkyWayMetrics,
+  solarFocusedBody,
+  solarTelemetry,
+  solarPlanetScale,
   spin,
   lensingStrength,
   binaryMerger,
@@ -80,9 +95,9 @@ export function TopTelemetryBar({
 
   return (
     <header className="fixed top-0 inset-x-0 z-20 pointer-events-none">
-      <div className="mx-auto max-w-[1440px] px-2.5 sm:px-5 pt-3">
-        <div className="pointer-events-auto flex items-center justify-between gap-1.5 sm:gap-2.5 px-2.5 sm:px-3.5 py-2 rounded-lg bg-[#090d14]/92 border border-slate-800/90">
-          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink-0">
+      <div className="mx-auto max-w-[1440px] px-2 sm:px-5 pt-3">
+        <div className="pointer-events-auto flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3 py-2 rounded-lg bg-[#090d14]/92 border border-slate-800/90">
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
             <h1 className="hidden lg:block text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
               Event Horizon Lab
             </h1>
@@ -97,13 +112,13 @@ export function TopTelemetryBar({
                 role="tab"
                 aria-selected={sceneMode === 'blackhole'}
                 onClick={() => onSceneModeChange('blackhole')}
-                className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                className={`inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-1 rounded text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 ${
                   sceneMode === 'blackhole'
                     ? 'bg-amber-500/18 text-amber-300 border border-amber-500/40'
                     : 'text-slate-400 hover:text-slate-200 border border-transparent'
                 }`}
               >
-                <Orbit className="w-3.5 h-3.5 shrink-0" />
+                <Orbit className="hidden sm:block w-3.5 h-3.5 shrink-0" />
                 <span>Black Hole</span>
               </button>
               <button
@@ -111,27 +126,128 @@ export function TopTelemetryBar({
                 role="tab"
                 aria-selected={sceneMode === 'milkyway'}
                 onClick={() => onSceneModeChange('milkyway')}
-                className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-400 ${
+                className={`inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-1 rounded text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-400 ${
                   sceneMode === 'milkyway'
                     ? 'bg-sky-500/18 text-sky-300 border border-sky-500/40'
                     : 'text-slate-400 hover:text-slate-200 border border-transparent'
                 }`}
               >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <Sparkles className="hidden sm:block w-3.5 h-3.5 shrink-0" />
                 <span>Milky Way</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sceneMode === 'solarsystem'}
+                aria-label="Solar System"
+                onClick={() => onSceneModeChange('solarsystem')}
+                className={`inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-1 rounded text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-400 ${
+                  sceneMode === 'solarsystem'
+                    ? 'bg-emerald-500/18 text-emerald-300 border border-emerald-500/40'
+                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <Sun className="hidden sm:block w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Solar System</span>
+                <span className="sm:hidden">Solar</span>
               </button>
             </div>
           </div>
 
           <div
             aria-label={
-              sceneMode === 'milkyway'
-                ? 'Milky Way Galactic Readout'
-                : 'Relativistic Metric Readout'
+              sceneMode === 'solarsystem'
+                ? 'Solar System Orbital Readout'
+                : sceneMode === 'milkyway'
+                  ? 'Milky Way Galactic Readout'
+                  : 'Relativistic Metric Readout'
             }
             className="hidden xl:flex items-center gap-2 text-xs font-mono tabular-nums text-slate-300 min-w-0"
           >
-            {sceneMode === 'milkyway' && andromedaMerger && galaxyMergerState && galaxyPhaseInfo ? (
+            {sceneMode === 'solarsystem' ? (
+              solarFocusedBody.id === 'sun' ? (
+                <>
+                  <div className="flex items-baseline gap-1 whitespace-nowrap">
+                    <span className="text-slate-500">Day</span>
+                    <span data-testid="metric-solar-day" className="text-slate-100 font-medium">
+                      {Math.round(solarTelemetry?.simDays ?? 0)}
+                    </span>
+                  </div>
+                  <span className="text-slate-700" aria-hidden="true">
+                    ·
+                  </span>
+                  <div className="flex items-baseline gap-1 whitespace-nowrap">
+                    <span className="text-slate-500">Planets</span>
+                    <span className="text-emerald-300 font-medium">8</span>
+                  </div>
+                  <span className="text-slate-700" aria-hidden="true">
+                    ·
+                  </span>
+                  <div className="flex items-baseline gap-1 whitespace-nowrap">
+                    <span className="text-slate-500">Sun</span>
+                    <span className="text-amber-300 font-medium">5,778 K</span>
+                  </div>
+                  <span className="text-slate-700" aria-hidden="true">
+                    ·
+                  </span>
+                  <div className="flex items-baseline gap-1 whitespace-nowrap">
+                    <span className="text-slate-500">Scale</span>
+                    <span className="text-sky-400 font-medium">
+                      {solarPlanetScale.toFixed(2)}x
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-baseline gap-1 whitespace-nowrap">
+                    <span className="text-slate-500">Body</span>
+                    <span
+                      data-testid="metric-solar-body"
+                      className="font-medium"
+                      style={{ color: solarFocusedBody.accentHex }}
+                    >
+                      {solarFocusedBody.name}
+                    </span>
+                  </div>
+                  <span className="text-slate-700" aria-hidden="true">
+                    ·
+                  </span>
+                  <div className="flex items-baseline gap-1 whitespace-nowrap">
+                    <span className="text-slate-500">r</span>
+                    <span data-testid="metric-solar-au" className="text-slate-100 font-medium">
+                      {(solarTelemetry?.focusedRadiusAU ?? solarFocusedBody.semiMajorAxisAU).toFixed(2)} AU
+                    </span>
+                  </div>
+                  <span className="text-slate-700" aria-hidden="true">
+                    ·
+                  </span>
+                  <div className="flex items-baseline gap-1 whitespace-nowrap">
+                    <span className="text-slate-500">T</span>
+                    <span className="text-amber-300 font-medium">
+                      {formatOrbitalPeriod(solarFocusedBody.orbitalPeriodDays)}
+                    </span>
+                  </div>
+                  <span className="text-slate-700" aria-hidden="true">
+                    ·
+                  </span>
+                  <div className="flex items-baseline gap-1 whitespace-nowrap">
+                    <span className="text-slate-500">v</span>
+                    <span className="text-sky-400 font-medium">
+                      {solarFocusedBody.meanSpeedKms.toFixed(1)} km/s
+                    </span>
+                  </div>
+                  <span className="hidden 2xl:inline text-slate-700" aria-hidden="true">
+                    ·
+                  </span>
+                  <div className="hidden 2xl:flex items-baseline gap-1 whitespace-nowrap">
+                    <span className="text-slate-500">Moons</span>
+                    <span className="text-slate-200 font-medium">
+                      {solarFocusedBody.moonsCount}
+                    </span>
+                  </div>
+                </>
+              )
+            ) : sceneMode === 'milkyway' && andromedaMerger && galaxyMergerState && galaxyPhaseInfo ? (
               <>
                 <div className="flex items-baseline gap-1 whitespace-nowrap">
                   <span className="text-slate-500">Phase</span>
