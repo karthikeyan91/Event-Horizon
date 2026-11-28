@@ -25,6 +25,12 @@ const STATIC_LABELS = [
     accentHex: b.accentHex,
   })),
   {
+    id: 'moon',
+    name: 'Moon',
+    detail: '384,400 km',
+    accentHex: '#cbd5e1',
+  },
+  {
     id: 'comet',
     name: 'Halley-Class Comet',
     detail: 'e = 0.74',

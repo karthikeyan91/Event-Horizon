@@ -11,6 +11,7 @@ import {
   SolarSystemCameraPreset,
   SolarSystemParams,
 } from '../physics/solarSystem';
+import { createEarthMoonVisuals } from './earthMoonVisuals';
 
 export interface ProjectedSolarLabel {
   id: string;
@@ -479,6 +480,10 @@ export class SolarSystemEngine {
 
   private sunMaterial: THREE.ShaderMaterial;
   private coronaMaterial: THREE.ShaderMaterial;
+  private earthSurfaceMaterial: THREE.ShaderMaterial | null = null;
+  private earthMoonMesh: THREE.Mesh | null = null;
+  private earthMoonSystemGroup: THREE.Group | null = null;
+  private earthMoonOrbitLine: THREE.Line | null = null;
   private planetRigs = new Map<PlanetId, PlanetRig>();
   private orbitsGroup: THREE.Group;
   private beltsGroup: THREE.Group;
@@ -553,7 +558,7 @@ export class SolarSystemEngine {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.06;
-    this.controls.minDistance = 2.6;
+    this.controls.minDistance = 1.65;
     this.controls.maxDistance = 220;
     this.controls.enablePan = true;
     this.controls.target.set(0, -3.5, 0);
@@ -690,66 +695,91 @@ export class SolarSystemEngine {
         continue;
       }
 
-      // Planet textured sphere
-      const sphereGeo = new THREE.SphereGeometry(spec.visualRadius, 36, 36);
-      const tex = createPlanetTexture(spec.id, maxAniso);
-      const mat = new THREE.MeshStandardMaterial({
-        map: tex,
-        roughness: spec.id === 'earth' ? 0.58 : spec.id === 'jupiter' || spec.id === 'saturn' ? 0.72 : 0.85,
-        metalness: 0.04,
-      });
-      const mesh = new THREE.Mesh(sphereGeo, mat);
-      tiltGroup.add(mesh);
-      this.disposables.push(sphereGeo, tex, mat);
-
+      // Planet textured sphere (Earth gets dedicated high-detail PBR/shader pipeline)
+      let mesh: THREE.Mesh;
       let cloudsMesh: THREE.Mesh | undefined;
       const moons: Array<{ pivot: THREE.Group; speed: number }> = [];
 
       if (spec.id === 'earth') {
-        // Rotating translucent cloud shell
-        const cloudGeo = new THREE.SphereGeometry(spec.visualRadius * 1.022, 32, 32);
-        const cloudTex = createEarthCloudsTexture(maxAniso);
-        const cloudMat = new THREE.MeshStandardMaterial({
-          map: cloudTex,
-          transparent: true,
-          opacity: 0.72,
-          roughness: 0.9,
-          depthWrite: false,
-        });
-        cloudsMesh = new THREE.Mesh(cloudGeo, cloudMat);
+        const segs = this.isSoftwareGl ? 48 : 64;
+        const earthBundle = createEarthMoonVisuals(this.isSoftwareGl, maxAniso);
+        this.earthSurfaceMaterial = earthBundle.earthMaterial;
+        this.disposables.push(...earthBundle.disposables);
+
+        const earthGeo = new THREE.SphereGeometry(spec.visualRadius, segs, segs);
+        mesh = new THREE.Mesh(earthGeo, earthBundle.earthMaterial);
+        tiltGroup.add(mesh);
+
+        // Elevated 3D swirling cloud deck with day/night & sunset shading
+        const cloudGeo = new THREE.SphereGeometry(spec.visualRadius * 1.024, segs, segs);
+        cloudsMesh = new THREE.Mesh(cloudGeo, earthBundle.cloudMaterial);
+        cloudsMesh.renderOrder = 2;
         tiltGroup.add(cloudsMesh);
 
-        // Fresnel azure atmosphere rim halo
-        const atmoGeo = new THREE.SphereGeometry(spec.visualRadius * 1.09, 32, 32);
-        const atmoMat = new THREE.ShaderMaterial({
-          uniforms: {
-            uColor: { value: new THREE.Color(0x38bdf8) },
-            uIntensity: { value: 1.25 },
-          },
-          vertexShader: ATMOSPHERE_VERTEX_SHADER,
-          fragmentShader: ATMOSPHERE_FRAGMENT_SHADER,
-          transparent: true,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending,
-        });
-        const atmoMesh = new THREE.Mesh(atmoGeo, atmoMat);
+        // Sun-aware Rayleigh azure & twilight atmospheric scattering shell (feathered BackSide glow)
+        const atmoGeo = new THREE.SphereGeometry(spec.visualRadius * 1.11, segs, segs);
+        const atmoMesh = new THREE.Mesh(atmoGeo, earthBundle.atmosphereMaterial);
+        atmoMesh.renderOrder = 3;
         tiltGroup.add(atmoMesh);
 
-        // Orbiting Moon
-        const moonPivot = new THREE.Group();
-        const moonGeo = new THREE.SphereGeometry(0.22, 18, 18);
-        const moonMat = new THREE.MeshStandardMaterial({
-          color: 0xcbd5e1,
-          roughness: 0.92,
-          metalness: 0.02,
-        });
-        const moonMesh = new THREE.Mesh(moonGeo, moonMat);
-        moonMesh.position.set(1.85, 0.14, 0);
-        moonPivot.add(moonMesh);
-        pivot.add(moonPivot);
-        moons.push({ pivot: moonPivot, speed: 0.23 });
+        // Inclined 5.14° Lunar orbital plane + tidally locked cratered LRO Moon
+        const moonOrbitRadius = 2.35;
+        const moonSystemGroup = new THREE.Group();
+        moonSystemGroup.rotation.z = (5.14 * Math.PI) / 180;
+        pivot.add(moonSystemGroup);
+        this.earthMoonSystemGroup = moonSystemGroup;
 
-        this.disposables.push(cloudGeo, cloudTex, cloudMat, atmoGeo, atmoMat, moonGeo, moonMat);
+        // Delicate translucent lunar orbit path around Earth
+        const moonOrbitPts: THREE.Vector3[] = [];
+        for (let s = 0; s <= 72; s++) {
+          const ang = (s / 72) * Math.PI * 2;
+          moonOrbitPts.push(
+            new THREE.Vector3(Math.cos(ang) * moonOrbitRadius, 0, Math.sin(ang) * moonOrbitRadius)
+          );
+        }
+        const moonOrbitGeo = new THREE.BufferGeometry().setFromPoints(moonOrbitPts);
+        const moonOrbitMat = new THREE.LineBasicMaterial({
+          color: 0x94a3b8,
+          transparent: true,
+          opacity: 0.34,
+          depthWrite: false,
+        });
+        const moonOrbitLine = new THREE.Line(moonOrbitGeo, moonOrbitMat);
+        moonSystemGroup.add(moonOrbitLine);
+        this.earthMoonOrbitLine = moonOrbitLine;
+
+        const moonPivot = new THREE.Group();
+        // Start Moon at an iconic sunlit side-quarter phase right alongside Earth
+        moonPivot.rotation.y = 0.72;
+        const moonGeo = new THREE.SphereGeometry(0.27, 48, 48);
+        const moonMesh = new THREE.Mesh(moonGeo, earthBundle.moonMaterial);
+        moonMesh.position.set(moonOrbitRadius, 0, 0);
+        // Tidally lock near-side dark Maria facing inward toward Earth
+        moonMesh.rotation.y = Math.PI;
+        moonPivot.add(moonMesh);
+        moonSystemGroup.add(moonPivot);
+        this.earthMoonMesh = moonMesh;
+        moons.push({ pivot: moonPivot, speed: 0.22 });
+
+        this.disposables.push(
+          earthGeo,
+          cloudGeo,
+          atmoGeo,
+          moonGeo,
+          moonOrbitGeo,
+          moonOrbitMat
+        );
+      } else {
+        const sphereGeo = new THREE.SphereGeometry(spec.visualRadius, 36, 36);
+        const tex = createPlanetTexture(spec.id, maxAniso);
+        const mat = new THREE.MeshStandardMaterial({
+          map: tex,
+          roughness: spec.id === 'jupiter' || spec.id === 'saturn' ? 0.72 : 0.85,
+          metalness: 0.04,
+        });
+        mesh = new THREE.Mesh(sphereGeo, mat);
+        tiltGroup.add(mesh);
+        this.disposables.push(sphereGeo, tex, mat);
       }
 
       if (spec.id === 'jupiter') {
@@ -998,10 +1028,16 @@ export class SolarSystemEngine {
     this.beltsGroup.visible = this.params.showAsteroidBelt;
     this.cometGroup.visible = this.params.showComet;
     this.cometOrbitLine.visible = this.params.showComet && this.params.showOrbits;
+    if (this.earthMoonOrbitLine) {
+      this.earthMoonOrbitLine.visible = this.params.showOrbits;
+    }
 
     for (const [id, rig] of this.planetRigs.entries()) {
       if (id === 'sun') continue;
       rig.tiltGroup.scale.setScalar(this.params.planetScale);
+    }
+    if (this.earthMoonSystemGroup) {
+      this.earthMoonSystemGroup.scale.setScalar(this.params.planetScale);
     }
   }
 
@@ -1015,6 +1051,35 @@ export class SolarSystemEngine {
     }
   }
 
+  private computeFocusPose(rig: PlanetRig): void {
+    const pos = rig.pivot.position;
+    if (rig.spec.id === 'earth') {
+      // Terminator hero angle: ~60% sunlit continents & ocean glint + ~40% twilight terminator & golden city lights + cratered Moon
+      const dist = Math.max(3.65, rig.spec.visualRadius * this.params.planetScale * 4.55);
+      const toSun = pos.clone().negate().normalize();
+      if (toSun.lengthSq() < 1e-4) toSun.set(0, 0, -1);
+      const tangent = new THREE.Vector3().crossVectors(_upAxis, toSun).normalize();
+      _targetControlsTarget
+        .copy(pos)
+        .addScaledVector(tangent, -0.26 * this.params.planetScale);
+      _targetCamPos
+        .copy(pos)
+        .addScaledVector(toSun, dist * 0.42)
+        .addScaledVector(tangent, dist * 0.96)
+        .addScaledVector(_upAxis, dist * 0.24);
+      return;
+    }
+
+    const dist = Math.max(4.6, rig.spec.visualRadius * this.params.planetScale * 5.2);
+    const outDir = pos.clone().normalize();
+    if (outDir.lengthSq() < 1e-4) outDir.set(0, 0, 1);
+    _targetControlsTarget.copy(pos);
+    _targetCamPos
+      .copy(pos)
+      .addScaledVector(outDir, dist * 0.9)
+      .add(new THREE.Vector3(dist * 0.35, dist * 0.42, dist * 0.55));
+  }
+
   public focusOnBody(id: PlanetId): void {
     const rig = this.planetRigs.get(id);
     if (!rig) return;
@@ -1023,15 +1088,7 @@ export class SolarSystemEngine {
       _targetCamPos.set(0, 38, 68);
       _targetControlsTarget.set(0, -3.5, 0);
     } else {
-      const pos = rig.pivot.position;
-      const dist = Math.max(4.6, rig.spec.visualRadius * this.params.planetScale * 5.2);
-      const outDir = pos.clone().normalize();
-      if (outDir.lengthSq() < 1e-4) outDir.set(0, 0, 1);
-      _targetControlsTarget.copy(pos);
-      _targetCamPos
-        .copy(pos)
-        .addScaledVector(outDir, dist * 0.9)
-        .add(new THREE.Vector3(dist * 0.35, dist * 0.42, dist * 0.55));
+      this.computeFocusPose(rig);
     }
 
     this.hasPrevFocusPos = false;
@@ -1078,6 +1135,11 @@ export class SolarSystemEngine {
         mesh.rotation.y += dt * spinRate * spinDir;
         if (cloudsMesh) {
           cloudsMesh.rotation.y += dt * spinRate * 1.18;
+          if (spec.id === 'earth' && this.earthSurfaceMaterial) {
+            // Keep surface cloud-shadow projection synced with drifting cloud deck
+            const relRot = (cloudsMesh.rotation.y - mesh.rotation.y) / (Math.PI * 2);
+            this.earthSurfaceMaterial.uniforms.uCloudOffsetU.value = ((relRot % 1) + 1) % 1;
+          }
         }
         if (moons) {
           for (const m of moons) {
@@ -1183,6 +1245,36 @@ export class SolarSystemEngine {
       });
     }
 
+    // Moon callout when focused closely on Earth
+    if (show && this.params.focusedBodyId === 'earth' && this.earthMoonMesh) {
+      this.earthMoonMesh.getWorldPosition(_tmpWorldPos);
+      _tmpWorldPos.y += 0.34 * this.params.planetScale;
+      _tmpProj.copy(_tmpWorldPos).project(this.camera);
+      const inFront = _tmpProj.z > -1 && _tmpProj.z < 1;
+      const x = (_tmpProj.x * 0.5 + 0.5) * width;
+      const y = (-_tmpProj.y * 0.5 + 0.5) * height;
+      const inBounds = x > 55 && x < width - 55 && y > 68 && y < height - 130;
+      labels.push({
+        id: 'moon',
+        name: 'Moon',
+        detail: '384,400 km',
+        accentHex: '#cbd5e1',
+        x,
+        y,
+        visible: inFront && inBounds,
+      });
+    } else {
+      labels.push({
+        id: 'moon',
+        name: 'Moon',
+        detail: '384,400 km',
+        accentHex: '#cbd5e1',
+        x: 0,
+        y: 0,
+        visible: false,
+      });
+    }
+
     this.callbacks.onLabelsProjected(labels);
   }
 
@@ -1264,13 +1356,7 @@ export class SolarSystemEngine {
       const focusedRig = this.planetRigs.get(this.params.focusedBodyId);
       if (focusedRig) {
         if (this.cameraTransitionActive) {
-          const dist = Math.max(4.6, focusedRig.spec.visualRadius * this.params.planetScale * 5.2);
-          const outDir = focusedRig.pivot.position.clone().normalize();
-          _targetControlsTarget.copy(focusedRig.pivot.position);
-          _targetCamPos
-            .copy(focusedRig.pivot.position)
-            .addScaledVector(outDir, dist * 0.9)
-            .add(new THREE.Vector3(dist * 0.35, dist * 0.42, dist * 0.55));
+          this.computeFocusPose(focusedRig);
         } else if (this.hasPrevFocusPos) {
           _tmpDelta.subVectors(focusedRig.pivot.position, this.prevFocusPos);
           this.camera.position.add(_tmpDelta);
