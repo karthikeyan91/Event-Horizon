@@ -104,8 +104,11 @@ export function SolarSystemCanvas({
     engineRef.current?.updateParams(params);
   }, [params]);
 
+  const initialCameraPresetRef = useRef(activeCameraPreset);
+
   useEffect(() => {
-    if (activeCameraPreset) {
+    if (activeCameraPreset && activeCameraPreset !== initialCameraPresetRef.current) {
+      initialCameraPresetRef.current = activeCameraPreset;
       engineRef.current?.setCameraPreset(activeCameraPreset);
     }
   }, [activeCameraPreset]);

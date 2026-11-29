@@ -11,7 +11,18 @@ import {
   SolarSystemCameraPreset,
   SolarSystemParams,
 } from '../physics/solarSystem';
-import { createEarthMoonVisuals } from './earthMoonVisuals';
+import {
+  computePlanetLodTier,
+  lodTierRank,
+  PLANET_LOD_SPECS,
+  PlanetLodTier,
+} from '../physics/planetLod';
+import {
+  createLowLodEarthMoonMaterials,
+  EarthMoonBundle,
+  EarthMoonLodStreamer,
+  LowLodEarthMoonMaterials,
+} from './earthMoonVisuals';
 
 export interface ProjectedSolarLabel {
   id: string;
@@ -210,233 +221,289 @@ void main() {
 }
 `;
 
-function createPlanetTexture(
-  id: PlanetId,
-  maxAnisotropy: number
-): THREE.CanvasTexture {
+const planetCanvasCache = new Map<string, HTMLCanvasElement>();
+const ringCanvasCache = new Map<string, HTMLCanvasElement>();
+
+function getPlanetCanvasForTier(id: PlanetId, tier: PlanetLodTier): HTMLCanvasElement {
+  const key = `${id}:${tier}`;
+  const cached = planetCanvasCache.get(key);
+  if (cached) return cached;
+
+  const spec = PLANET_LOD_SPECS[tier];
+  const w = spec.planetTexW;
+  const h = spec.planetTexH;
+  const isLow = tier === 'low';
+  const isHigh = tier === 'high';
+
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 256;
+  canvas.width = w;
+  canvas.height = h;
   const ctx = canvas.getContext('2d')!;
   const rng = seededRng(id.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 17));
 
   if (id === 'mercury') {
     ctx.fillStyle = '#8b857e';
-    ctx.fillRect(0, 0, 512, 256);
-    for (let i = 0; i < 420; i++) {
-      const x = rng() * 512;
-      const y = rng() * 256;
-      const r = 1.5 + rng() * 14;
-      const shade = Math.floor(95 + rng() * 68);
-      ctx.fillStyle = `rgba(${shade}, ${shade - 4}, ${shade - 8}, 0.45)`;
+    ctx.fillRect(0, 0, w, h);
+    const count = isLow ? 22 : isHigh ? 680 : 180;
+    for (let i = 0; i < count; i++) {
+      const x = rng() * w;
+      const y = rng() * h;
+      const r = (0.003 + rng() * (isHigh ? 0.028 : 0.036)) * w;
+      const shade = Math.floor(88 + rng() * 76);
+      ctx.fillStyle = `rgba(${shade}, ${shade - 4}, ${shade - 8}, 0.48)`;
       ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.arc(x, y, Math.max(1, r), 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = `rgba(${Math.min(220, shade + 35)}, ${Math.min(215, shade + 30)}, ${Math.min(210, shade + 25)}, 0.3)`;
-      ctx.lineWidth = 1;
-      ctx.stroke();
+      if (!isLow) {
+        ctx.strokeStyle = `rgba(${Math.min(228, shade + 38)}, ${Math.min(222, shade + 32)}, ${Math.min(216, shade + 26)}, 0.32)`;
+        ctx.lineWidth = isHigh ? 1.25 : 0.85;
+        ctx.stroke();
+      }
+    }
+    if (isHigh) {
+      // Bright ray-crater ejecta highlights on high LOD
+      for (let i = 0; i < 12; i++) {
+        const x = rng() * w;
+        const y = (0.15 + rng() * 0.7) * h;
+        const grad = ctx.createRadialGradient(x, y, 1, x, y, w * (0.02 + rng() * 0.03));
+        grad.addColorStop(0, 'rgba(232, 228, 220, 0.55)');
+        grad.addColorStop(1, 'rgba(232, 228, 220, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(x, y, w * 0.05, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   } else if (id === 'venus') {
-    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0, '#c89b54');
     grad.addColorStop(0.25, '#e8c47a');
     grad.addColorStop(0.5, '#f2d99d');
     grad.addColorStop(0.75, '#dfb56b');
     grad.addColorStop(1, '#bd8e48');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 512, 256);
-    for (let i = 0; i < 42; i++) {
-      const y = rng() * 256;
-      const h = 4 + rng() * 16;
+    ctx.fillRect(0, 0, w, h);
+    const streaks = isLow ? 8 : isHigh ? 96 : 36;
+    for (let i = 0; i < streaks; i++) {
+      const y = rng() * h;
+      const bh = (0.014 + rng() * 0.05) * h;
       ctx.fillStyle = i % 2 === 0 ? 'rgba(255,244,210,0.22)' : 'rgba(176,120,52,0.20)';
-      ctx.fillRect(0, y, 512, h);
+      ctx.fillRect(0, y, w, Math.max(1, bh));
     }
-  } else if (id === 'earth') {
-    // Deep sapphire oceans
-    const ocean = ctx.createLinearGradient(0, 0, 0, 256);
-    ocean.addColorStop(0, '#103568');
-    ocean.addColorStop(0.5, '#0c4a8c');
-    ocean.addColorStop(1, '#103568');
-    ctx.fillStyle = ocean;
-    ctx.fillRect(0, 0, 512, 256);
-
-    // Stylized realistic continents
-    const landClusters = [
-      { cx: 120, cy: 96, rx: 52, ry: 34 },
-      { cx: 162, cy: 166, rx: 28, ry: 42 },
-      { cx: 274, cy: 84, rx: 46, ry: 28 },
-      { cx: 294, cy: 146, rx: 38, ry: 44 },
-      { cx: 386, cy: 96, rx: 64, ry: 36 },
-      { cx: 424, cy: 174, rx: 30, ry: 20 },
-    ];
-    for (const c of landClusters) {
-      for (let k = 0; k < 22; k++) {
-        const px = c.cx + (rng() - 0.5) * c.rx * 1.4;
-        const py = c.cy + (rng() - 0.5) * c.ry * 1.3;
-        const rad = 8 + rng() * 20;
-        const desert = Math.abs(py - 128) < 38 && rng() > 0.55;
-        ctx.fillStyle = desert ? 'rgba(176, 152, 92, 0.85)' : 'rgba(52, 128, 72, 0.88)';
+    if (isHigh) {
+      // Swirling sulfuric cloud chevrons
+      for (let i = 0; i < 40; i++) {
+        const cx = rng() * w;
+        const cy = (0.15 + rng() * 0.7) * h;
+        ctx.strokeStyle = i % 2 === 0 ? 'rgba(255, 248, 222, 0.22)' : 'rgba(165, 112, 46, 0.18)';
+        ctx.lineWidth = 3 + rng() * 7;
         ctx.beginPath();
-        ctx.ellipse(px, py, rad * 1.25, rad * 0.85, rng() * Math.PI, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.ellipse(cx, cy, w * (0.06 + rng() * 0.1), h * (0.015 + rng() * 0.03), (rng() - 0.5) * 0.25, 0, Math.PI * 1.4);
+        ctx.stroke();
       }
     }
-    // Polar ice caps
-    ctx.fillStyle = 'rgba(235, 245, 255, 0.92)';
-    ctx.fillRect(0, 0, 512, 18);
-    ctx.fillRect(0, 238, 512, 18);
   } else if (id === 'mars') {
-    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0, '#d8b59c');
     grad.addColorStop(0.15, '#c45b35');
     grad.addColorStop(0.5, '#b64624');
     grad.addColorStop(0.85, '#c8603a');
     grad.addColorStop(1, '#e6dcd4');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 512, 256);
-    for (let i = 0; i < 160; i++) {
-      const x = rng() * 512;
-      const y = 18 + rng() * 220;
-      const rx = 6 + rng() * 28;
-      const ry = 3 + rng() * 12;
-      ctx.fillStyle = rng() > 0.5 ? 'rgba(92, 30, 16, 0.32)' : 'rgba(225, 132, 82, 0.25)';
+    ctx.fillRect(0, 0, w, h);
+    const patches = isLow ? 14 : isHigh ? 320 : 90;
+    for (let i = 0; i < patches; i++) {
+      const x = rng() * w;
+      const y = (0.08 + rng() * 0.84) * h;
+      const rx = (0.012 + rng() * 0.055) * w;
+      const ry = (0.012 + rng() * 0.045) * h;
+      ctx.fillStyle = rng() > 0.5 ? 'rgba(92, 30, 16, 0.34)' : 'rgba(225, 132, 82, 0.26)';
       ctx.beginPath();
-      ctx.ellipse(x, y, rx, ry, rng() * 0.4, 0, Math.PI * 2);
+      ctx.ellipse(x, y, Math.max(1, rx), Math.max(1, ry), rng() * 0.4, 0, Math.PI * 2);
       ctx.fill();
+    }
+    if (isHigh) {
+      // Valles Marineris equatorial canyon scar & Olympus/Tharsis highland shading
+      ctx.strokeStyle = 'rgba(72, 22, 12, 0.62)';
+      ctx.lineWidth = Math.max(3, h * 0.016);
+      ctx.beginPath();
+      ctx.moveTo(w * 0.28, h * 0.54);
+      ctx.quadraticCurveTo(w * 0.38, h * 0.57, w * 0.49, h * 0.52);
+      ctx.stroke();
+      // Fine impact craters across southern highlands
+      for (let i = 0; i < 140; i++) {
+        const cx = rng() * w;
+        const cy = (0.14 + rng() * 0.72) * h;
+        const cr = (0.002 + rng() * 0.01) * w;
+        ctx.fillStyle = 'rgba(84, 28, 16, 0.35)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, cr, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     // White polar caps
     ctx.fillStyle = 'rgba(245, 242, 240, 0.92)';
-    ctx.fillRect(0, 0, 512, 12);
-    ctx.fillRect(0, 244, 512, 12);
+    const capH = Math.max(1, Math.round(h * 0.05));
+    ctx.fillRect(0, 0, w, capH);
+    ctx.fillRect(0, h - capH, w, capH);
   } else if (id === 'jupiter') {
     const bands = [
       '#c8b498', '#a67b56', '#e4d5bc', '#c46a3b', '#f0e5d2',
       '#b87448', '#e8d7be', '#9e623d', '#d8c5a8', '#8d6f5a',
     ];
-    const bandH = 256 / bands.length;
+    const bandH = h / bands.length;
     bands.forEach((col, idx) => {
       ctx.fillStyle = col;
-      ctx.fillRect(0, idx * bandH, 512, bandH + 2);
+      ctx.fillRect(0, idx * bandH, w, bandH + 1.5);
     });
-    // Turbulent zonal ripples
-    for (let i = 0; i < 95; i++) {
-      const y = rng() * 256;
+    const ripples = isLow ? 10 : isHigh ? 220 : 64;
+    for (let i = 0; i < ripples; i++) {
+      const y = rng() * h;
       ctx.fillStyle = i % 2 === 0 ? 'rgba(255,245,230,0.18)' : 'rgba(130,68,36,0.18)';
-      ctx.fillRect(0, y, 512, 1.5 + rng() * 4);
+      ctx.fillRect(0, y, w, Math.max(1, (0.005 + rng() * 0.015) * h));
+    }
+    if (isHigh) {
+      // Turbulent festoons & white anticyclonic ovals
+      for (let i = 0; i < 48; i++) {
+        const ex = rng() * w;
+        const ey = (0.14 + rng() * 0.72) * h;
+        ctx.fillStyle = i % 3 === 0 ? 'rgba(252, 246, 236, 0.42)' : 'rgba(148, 76, 40, 0.30)';
+        ctx.beginPath();
+        ctx.ellipse(ex, ey, w * (0.008 + rng() * 0.022), h * (0.006 + rng() * 0.014), 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     // Great Red Spot
     ctx.fillStyle = '#c94c2c';
     ctx.beginPath();
-    ctx.ellipse(290, 162, 34, 19, -0.06, 0, Math.PI * 2);
+    ctx.ellipse(w * 0.566, h * 0.633, Math.max(2, w * 0.066), Math.max(1.5, h * 0.074), -0.06, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(248, 224, 195, 0.75)';
-    ctx.lineWidth = 3;
-    ctx.stroke();
+    if (!isLow) {
+      ctx.strokeStyle = 'rgba(248, 224, 195, 0.78)';
+      ctx.lineWidth = isHigh ? 4.5 : 2;
+      ctx.stroke();
+      if (isHigh) {
+        ctx.fillStyle = '#e06c44';
+        ctx.beginPath();
+        ctx.ellipse(w * 0.566, h * 0.633, w * 0.036, h * 0.038, -0.06, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   } else if (id === 'saturn') {
-    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0, '#9e8e6e');
     grad.addColorStop(0.22, '#d8c290');
     grad.addColorStop(0.45, '#f0dfb4');
     grad.addColorStop(0.68, '#d4b882');
     grad.addColorStop(1, '#8f8064');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 512, 256);
-    for (let i = 0; i < 55; i++) {
+    ctx.fillRect(0, 0, w, h);
+    const streaks = isLow ? 8 : isHigh ? 140 : 40;
+    for (let i = 0; i < streaks; i++) {
       ctx.fillStyle = i % 2 === 0 ? 'rgba(255,248,225,0.16)' : 'rgba(155,126,78,0.16)';
-      ctx.fillRect(0, rng() * 256, 512, 2 + rng() * 5);
+      ctx.fillRect(0, rng() * h, w, Math.max(1, (0.006 + rng() * 0.018) * h));
     }
   } else if (id === 'uranus') {
-    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0, '#88d4e0');
     grad.addColorStop(0.5, '#a8e8f0');
     grad.addColorStop(1, '#72c2d2');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 512, 256);
-    for (let i = 0; i < 24; i++) {
-      ctx.fillStyle = 'rgba(220,252,255,0.12)';
-      ctx.fillRect(0, rng() * 256, 512, 3 + rng() * 7);
+    ctx.fillRect(0, 0, w, h);
+    const bands = isLow ? 5 : isHigh ? 56 : 18;
+    for (let i = 0; i < bands; i++) {
+      ctx.fillStyle = 'rgba(220,252,255,0.13)';
+      ctx.fillRect(0, rng() * h, w, Math.max(1, (0.01 + rng() * 0.025) * h));
     }
   } else {
     // Neptune
-    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0, '#1e4296');
     grad.addColorStop(0.35, '#2b62d6');
     grad.addColorStop(0.65, '#3b78f0');
     grad.addColorStop(1, '#1a3880');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 512, 256);
-    for (let i = 0; i < 36; i++) {
+    ctx.fillRect(0, 0, w, h);
+    const bands = isLow ? 6 : isHigh ? 90 : 28;
+    for (let i = 0; i < bands; i++) {
       ctx.fillStyle = i % 3 === 0 ? 'rgba(180,220,255,0.22)' : 'rgba(20,45,120,0.24)';
-      ctx.fillRect(0, rng() * 256, 512, 2 + rng() * 6);
+      ctx.fillRect(0, rng() * h, w, Math.max(1, (0.006 + rng() * 0.02) * h));
+    }
+    if (isHigh) {
+      // Great Dark Spot & bright methane cirrus companion
+      ctx.fillStyle = 'rgba(14, 34, 96, 0.72)';
+      ctx.beginPath();
+      ctx.ellipse(w * 0.36, h * 0.60, w * 0.048, h * 0.056, -0.08, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(218, 240, 255, 0.62)';
+      ctx.beginPath();
+      ctx.ellipse(w * 0.37, h * 0.65, w * 0.038, h * 0.014, 0.05, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
+  planetCanvasCache.set(key, canvas);
+  return canvas;
+}
+
+function createPlanetTextureForTier(
+  id: PlanetId,
+  tier: PlanetLodTier,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const canvas = getPlanetCanvasForTier(id, tier);
+  const spec = PLANET_LOD_SPECS[tier];
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
-  tex.anisotropy = maxAnisotropy;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createEarthCloudsTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-  const rng = seededRng(40499);
-  ctx.clearRect(0, 0, 512, 256);
-
-  for (let i = 0; i < 160; i++) {
-    const x = rng() * 512;
-    const y = 14 + rng() * 228;
-    const rx = 12 + rng() * 34;
-    const ry = 4 + rng() * 11;
-    ctx.fillStyle = `rgba(248, 252, 255, ${0.14 + rng() * 0.28})`;
-    ctx.beginPath();
-    ctx.ellipse(x, y, rx, ry, (rng() - 0.5) * 0.4, 0, Math.PI * 2);
-    ctx.fill();
+  if (spec.pixelated) {
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+  } else {
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = true;
+    tex.anisotropy = maxAnisotropy;
   }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   return tex;
 }
 
-function createRingTexture(isSaturn: boolean, maxAnisotropy: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 16;
-  const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, 512, 16);
+function getRingCanvasForTier(isSaturn: boolean, tier: PlanetLodTier): HTMLCanvasElement {
+  const key = `${isSaturn ? 'saturn' : 'uranus'}:${tier}`;
+  const cached = ringCanvasCache.get(key);
+  if (cached) return cached;
 
-  for (let x = 0; x < 512; x++) {
-    const t = x / 511; // 0 = inner edge, 1 = outer edge
+  const spec = PLANET_LOD_SPECS[tier];
+  const w = spec.ringTexW;
+  const h = spec.ringTexH;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  for (let x = 0; x < w; x++) {
+    const t = x / Math.max(1, w - 1);
     if (isSaturn) {
       let alpha = 0;
       let r = 228;
       let g = 206;
       let b = 165;
       if (t > 0.04 && t < 0.22) {
-        // C Ring (dusky translucent)
         alpha = 0.22 + 0.12 * Math.sin(t * 140);
         r = 185;
         g = 170;
         b = 142;
       } else if (t >= 0.22 && t < 0.60) {
-        // B Ring (bright dense ice bands)
         alpha = 0.78 + 0.16 * Math.sin(t * 210);
         r = 242;
         g = 224;
         b = 186;
       } else if (t >= 0.60 && t < 0.67) {
-        // Cassini Division dark gap
         alpha = 0.05;
       } else if (t >= 0.67 && t < 0.94) {
-        // A Ring + narrow Encke Gap
         const encke = t > 0.85 && t < 0.87;
         alpha = encke ? 0.08 : 0.54 + 0.14 * Math.cos(t * 180);
         r = 220;
@@ -444,21 +511,55 @@ function createRingTexture(isSaturn: boolean, maxAnisotropy: number): THREE.Canv
         b = 174;
       }
       ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
-      ctx.fillRect(x, 0, 1, 16);
+      ctx.fillRect(x, 0, 1, h);
     } else {
-      // Delicate icy Uranus ring
       const band = Math.sin(t * Math.PI);
       const alpha = band * 0.28 * (0.6 + 0.4 * Math.sin(t * 95));
       ctx.fillStyle = `rgba(170, 232, 245, ${Math.max(0, alpha)})`;
-      ctx.fillRect(x, 0, 1, 16);
+      ctx.fillRect(x, 0, 1, h);
     }
   }
 
+  ringCanvasCache.set(key, canvas);
+  return canvas;
+}
+
+function createRingTextureForTier(
+  isSaturn: boolean,
+  tier: PlanetLodTier,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const canvas = getRingCanvasForTier(isSaturn, tier);
+  const spec = PLANET_LOD_SPECS[tier];
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
+  if (spec.pixelated) {
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+  } else {
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = true;
+    tex.anisotropy = maxAnisotropy;
+  }
   tex.needsUpdate = true;
   return tex;
+}
+
+function createRingGeometry(innerR: number, outerR: number, segments: number): THREE.RingGeometry {
+  const ringGeo = new THREE.RingGeometry(innerR, outerR, segments);
+  const posAttr = ringGeo.attributes.position;
+  const uvAttr = ringGeo.attributes.uv;
+  for (let i = 0; i < posAttr.count; i++) {
+    const vx = posAttr.getX(i);
+    const vy = posAttr.getY(i);
+    const rad = Math.hypot(vx, vy);
+    const u = (rad - innerR) / Math.max(1e-4, outerR - innerR);
+    uvAttr.setXY(i, u, 0.5);
+  }
+  ringGeo.rotateX(-Math.PI / 2);
+  return ringGeo;
 }
 
 interface PlanetRig {
@@ -466,9 +567,18 @@ interface PlanetRig {
   pivot: THREE.Group;
   tiltGroup: THREE.Group;
   mesh: THREE.Mesh;
+  standardMat?: THREE.MeshStandardMaterial;
+  texturesByTier?: Partial<Record<PlanetLodTier, THREE.CanvasTexture>>;
+  ringMesh?: THREE.Mesh;
+  ringMat?: THREE.MeshStandardMaterial;
+  ringTexturesByTier?: Partial<Record<PlanetLodTier, THREE.CanvasTexture>>;
+  ringGeosByTier?: Partial<Record<PlanetLodTier, THREE.RingGeometry>>;
   cloudsMesh?: THREE.Mesh;
+  atmoMesh?: THREE.Mesh;
   moons?: Array<{ pivot: THREE.Group; speed: number }>;
   orbitLine?: THREE.Line;
+  activeLod: PlanetLodTier;
+  desiredLod: PlanetLodTier;
 }
 
 export class SolarSystemEngine {
@@ -481,9 +591,15 @@ export class SolarSystemEngine {
   private sunMaterial: THREE.ShaderMaterial;
   private coronaMaterial: THREE.ShaderMaterial;
   private earthSurfaceMaterial: THREE.ShaderMaterial | null = null;
+  private earthLowMaterials: LowLodEarthMoonMaterials | null = null;
+  private earthLodStreamer: EarthMoonLodStreamer;
   private earthMoonMesh: THREE.Mesh | null = null;
   private earthMoonSystemGroup: THREE.Group | null = null;
   private earthMoonOrbitLine: THREE.Line | null = null;
+  private sphereGeoByTier: Record<PlanetLodTier, THREE.SphereGeometry>;
+  private moonGeoByTier: Record<PlanetLodTier, THREE.SphereGeometry>;
+  private maxAnisotropy: number;
+  private lastLodSummary = '';
   private planetRigs = new Map<PlanetId, PlanetRig>();
   private orbitsGroup: THREE.Group;
   private beltsGroup: THREE.Group;
@@ -521,7 +637,7 @@ export class SolarSystemEngine {
     this.params = { ...initialParams };
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareWebGL();
-    this.pixelRatio = this.isSoftwareGl ? 0.85 : Math.min(window.devicePixelRatio || 1, 2);
+    this.pixelRatio = this.isSoftwareGl ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.5);
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
@@ -541,27 +657,77 @@ export class SolarSystemEngine {
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
+    this.maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    this.earthLodStreamer = new EarthMoonLodStreamer(this.maxAnisotropy);
+
+    // Shared unit sphere geometries per LOD tier for instant zero-allocation LOD mesh swaps
+    this.sphereGeoByTier = {
+      low: new THREE.SphereGeometry(
+        1,
+        PLANET_LOD_SPECS.low.sphereWidthSegs,
+        PLANET_LOD_SPECS.low.sphereHeightSegs
+      ),
+      medium: new THREE.SphereGeometry(
+        1,
+        PLANET_LOD_SPECS.medium.sphereWidthSegs,
+        PLANET_LOD_SPECS.medium.sphereHeightSegs
+      ),
+      high: new THREE.SphereGeometry(
+        1,
+        PLANET_LOD_SPECS.high.sphereWidthSegs,
+        PLANET_LOD_SPECS.high.sphereHeightSegs
+      ),
+    };
+    this.moonGeoByTier = {
+      low: new THREE.SphereGeometry(
+        1,
+        PLANET_LOD_SPECS.low.moonWidthSegs,
+        PLANET_LOD_SPECS.low.moonHeightSegs
+      ),
+      medium: new THREE.SphereGeometry(
+        1,
+        PLANET_LOD_SPECS.medium.moonWidthSegs,
+        PLANET_LOD_SPECS.medium.moonHeightSegs
+      ),
+      high: new THREE.SphereGeometry(
+        1,
+        PLANET_LOD_SPECS.high.moonWidthSegs,
+        PLANET_LOD_SPECS.high.moonHeightSegs
+      ),
+    };
+    this.disposables.push(
+      this.sphereGeoByTier.low,
+      this.sphereGeoByTier.medium,
+      this.sphereGeoByTier.high,
+      this.moonGeoByTier.low,
+      this.moonGeoByTier.medium,
+      this.moonGeoByTier.high
+    );
+
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x03050a);
 
     // Subtle procedural environment reflection for ice/ocean specular highlights
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmrem.fromScene(roomEnv, 0.04);
     this.scene.environment = envTarget.texture;
     this.scene.environmentIntensity = 0.22;
+    roomEnv.dispose();
     pmrem.dispose();
     this.disposables.push(envTarget);
 
-    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 800);
-    this.camera.position.set(0, 38, 68);
+    // Full zoom-out initial framing showing the entire Solar System (Sun through Neptune & Kuiper Belt)
+    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 1200);
+    this.camera.position.set(0, 92, 148);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.06;
     this.controls.minDistance = 1.65;
-    this.controls.maxDistance = 220;
+    this.controls.maxDistance = 280;
     this.controls.enablePan = true;
-    this.controls.target.set(0, -3.5, 0);
+    this.controls.target.set(0, -4.0, 0);
     this.controls.addEventListener('start', () => {
       this.cameraTransitionActive = false;
       this.callbacks.onCameraInteraction?.();
@@ -601,7 +767,7 @@ export class SolarSystemEngine {
     this.beltsGroup = new THREE.Group();
     this.scene.add(this.beltsGroup);
 
-    // Build Sun + 8 planets + moons + Saturn/Uranus rings + elliptical Kepler orbits
+    // Build Sun + 8 planets starting in instant low-pixelated LOD (zero mount lag!)
     this.buildPlanets();
 
     // Build Main Asteroid Belt (InstancedMesh) & Kuiper Belt (Points)
@@ -619,6 +785,7 @@ export class SolarSystemEngine {
     if (this.params.focusedBodyId !== 'sun') {
       this.focusOnBody(this.params.focusedBodyId);
     }
+    this.updatePlanetLods();
 
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
@@ -640,7 +807,7 @@ export class SolarSystemEngine {
     const col = new Float32Array(count * 3);
     const rng = seededRng(55129);
     for (let i = 0; i < count; i++) {
-      const r = 240 + rng() * 190;
+      const r = 340 + rng() * 220;
       const theta = rng() * Math.PI * 2;
       const phi = Math.acos(2 * rng() - 1);
       pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
@@ -670,7 +837,7 @@ export class SolarSystemEngine {
   }
 
   private buildPlanets(): void {
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.maxAnisotropy;
 
     for (const spec of SOLAR_BODIES) {
       const pivot = new THREE.Group();
@@ -680,8 +847,8 @@ export class SolarSystemEngine {
       this.scene.add(pivot);
 
       if (spec.id === 'sun') {
-        const sunGeo = new THREE.SphereGeometry(spec.visualRadius, 48, 48);
-        const sunMesh = new THREE.Mesh(sunGeo, this.sunMaterial);
+        const sunMesh = new THREE.Mesh(this.sphereGeoByTier.low, this.sunMaterial);
+        sunMesh.scale.setScalar(spec.visualRadius);
         tiltGroup.add(sunMesh);
 
         const coronaGeo = new THREE.PlaneGeometry(spec.visualRadius * 6.4, spec.visualRadius * 6.4);
@@ -690,46 +857,63 @@ export class SolarSystemEngine {
         coronaMesh.frustumCulled = false;
         pivot.add(coronaMesh);
 
-        this.disposables.push(sunGeo, coronaGeo);
-        this.planetRigs.set(spec.id, { spec, pivot, tiltGroup, mesh: sunMesh });
+        this.disposables.push(coronaGeo);
+        this.planetRigs.set(spec.id, {
+          spec,
+          pivot,
+          tiltGroup,
+          mesh: sunMesh,
+          activeLod: 'low',
+          desiredLod: 'low',
+        });
         continue;
       }
 
-      // Planet textured sphere (Earth gets dedicated high-detail PBR/shader pipeline)
+      // Every planet starts in instant low-pixelated LOD (<2ms total across the whole Solar System)
+      // and progressively streams medium & high HD geometry/textures as the camera zooms in.
       let mesh: THREE.Mesh;
+      let standardMat: THREE.MeshStandardMaterial | undefined;
+      let texturesByTier: Partial<Record<PlanetLodTier, THREE.CanvasTexture>> | undefined;
       let cloudsMesh: THREE.Mesh | undefined;
+      let atmoMesh: THREE.Mesh | undefined;
+      let ringMesh: THREE.Mesh | undefined;
+      let ringMat: THREE.MeshStandardMaterial | undefined;
+      let ringTexturesByTier: Partial<Record<PlanetLodTier, THREE.CanvasTexture>> | undefined;
+      let ringGeosByTier: Partial<Record<PlanetLodTier, THREE.RingGeometry>> | undefined;
       const moons: Array<{ pivot: THREE.Group; speed: number }> = [];
 
       if (spec.id === 'earth') {
-        const segs = this.isSoftwareGl ? 48 : 64;
-        const earthBundle = createEarthMoonVisuals(this.isSoftwareGl, maxAniso);
-        this.earthSurfaceMaterial = earthBundle.earthMaterial;
-        this.disposables.push(...earthBundle.disposables);
+        const lowEarth = createLowLodEarthMoonMaterials();
+        this.earthLowMaterials = lowEarth;
+        this.disposables.push(...lowEarth.disposables);
 
-        const earthGeo = new THREE.SphereGeometry(spec.visualRadius, segs, segs);
-        mesh = new THREE.Mesh(earthGeo, earthBundle.earthMaterial);
+        mesh = new THREE.Mesh(this.sphereGeoByTier.low, lowEarth.earthMaterial);
+        mesh.scale.setScalar(spec.visualRadius);
         tiltGroup.add(mesh);
 
-        // Elevated 3D swirling cloud deck with day/night & sunset shading
-        const cloudGeo = new THREE.SphereGeometry(spec.visualRadius * 1.024, segs, segs);
-        cloudsMesh = new THREE.Mesh(cloudGeo, earthBundle.cloudMaterial);
+        // Elevated cloud deck & Rayleigh atmosphere stay hidden at low LOD until zoomed in
+        const placeholderMat = new THREE.MeshBasicMaterial({ visible: false });
+        this.disposables.push(placeholderMat);
+
+        cloudsMesh = new THREE.Mesh(this.sphereGeoByTier.medium, placeholderMat);
+        cloudsMesh.scale.setScalar(spec.visualRadius * 1.024);
         cloudsMesh.renderOrder = 2;
+        cloudsMesh.visible = false;
         tiltGroup.add(cloudsMesh);
 
-        // Sun-aware Rayleigh azure & twilight atmospheric scattering shell (feathered BackSide glow)
-        const atmoGeo = new THREE.SphereGeometry(spec.visualRadius * 1.11, segs, segs);
-        const atmoMesh = new THREE.Mesh(atmoGeo, earthBundle.atmosphereMaterial);
+        atmoMesh = new THREE.Mesh(this.sphereGeoByTier.medium, placeholderMat);
+        atmoMesh.scale.setScalar(spec.visualRadius * 1.11);
         atmoMesh.renderOrder = 3;
+        atmoMesh.visible = false;
         tiltGroup.add(atmoMesh);
 
-        // Inclined 5.14° Lunar orbital plane + tidally locked cratered LRO Moon
+        // Inclined 5.14° Lunar orbital plane + tidally locked Moon (starts on low-pixelated proxy)
         const moonOrbitRadius = 2.35;
         const moonSystemGroup = new THREE.Group();
         moonSystemGroup.rotation.z = (5.14 * Math.PI) / 180;
         pivot.add(moonSystemGroup);
         this.earthMoonSystemGroup = moonSystemGroup;
 
-        // Delicate translucent lunar orbit path around Earth
         const moonOrbitPts: THREE.Vector3[] = [];
         for (let s = 0; s <= 72; s++) {
           const ang = (s / 72) * Math.PI * 2;
@@ -745,45 +929,37 @@ export class SolarSystemEngine {
           depthWrite: false,
         });
         const moonOrbitLine = new THREE.Line(moonOrbitGeo, moonOrbitMat);
+        moonOrbitLine.visible = false;
         moonSystemGroup.add(moonOrbitLine);
         this.earthMoonOrbitLine = moonOrbitLine;
 
         const moonPivot = new THREE.Group();
-        // Start Moon at an iconic sunlit side-quarter phase right alongside Earth
         moonPivot.rotation.y = 0.72;
-        const moonGeo = new THREE.SphereGeometry(0.27, 48, 48);
-        const moonMesh = new THREE.Mesh(moonGeo, earthBundle.moonMaterial);
+        const moonMesh = new THREE.Mesh(this.moonGeoByTier.low, lowEarth.moonMaterial);
+        moonMesh.scale.setScalar(0.27);
         moonMesh.position.set(moonOrbitRadius, 0, 0);
-        // Tidally lock near-side dark Maria facing inward toward Earth
         moonMesh.rotation.y = Math.PI;
         moonPivot.add(moonMesh);
         moonSystemGroup.add(moonPivot);
         this.earthMoonMesh = moonMesh;
         moons.push({ pivot: moonPivot, speed: 0.22 });
 
-        this.disposables.push(
-          earthGeo,
-          cloudGeo,
-          atmoGeo,
-          moonGeo,
-          moonOrbitGeo,
-          moonOrbitMat
-        );
+        this.disposables.push(moonOrbitGeo, moonOrbitMat);
       } else {
-        const sphereGeo = new THREE.SphereGeometry(spec.visualRadius, 36, 36);
-        const tex = createPlanetTexture(spec.id, maxAniso);
-        const mat = new THREE.MeshStandardMaterial({
-          map: tex,
+        const lowTex = createPlanetTextureForTier(spec.id, 'low', maxAniso);
+        texturesByTier = { low: lowTex };
+        standardMat = new THREE.MeshStandardMaterial({
+          map: lowTex,
           roughness: spec.id === 'jupiter' || spec.id === 'saturn' ? 0.72 : 0.85,
           metalness: 0.04,
         });
-        mesh = new THREE.Mesh(sphereGeo, mat);
+        mesh = new THREE.Mesh(this.sphereGeoByTier.low, standardMat);
+        mesh.scale.setScalar(spec.visualRadius);
         tiltGroup.add(mesh);
-        this.disposables.push(sphereGeo, tex, mat);
+        this.disposables.push(lowTex, standardMat);
       }
 
       if (spec.id === 'jupiter') {
-        // 4 Galilean moons (Io, Europa, Ganymede, Callisto)
         const galilean = [
           { r: 2.95, sz: 0.14, col: 0xfde047, spd: 0.45 },
           { r: 3.45, sz: 0.13, col: 0xe2e8f0, spd: 0.30 },
@@ -793,38 +969,29 @@ export class SolarSystemEngine {
         for (const m of galilean) {
           const mp = new THREE.Group();
           mp.rotation.y = m.r * 2.1;
-          const mg = new THREE.SphereGeometry(m.sz, 14, 14);
           const mm = new THREE.MeshStandardMaterial({ color: m.col, roughness: 0.85 });
-          const mMesh = new THREE.Mesh(mg, mm);
+          const mMesh = new THREE.Mesh(this.moonGeoByTier.low, mm);
+          mMesh.scale.setScalar(m.sz);
           mMesh.position.set(m.r, 0, 0);
           mp.add(mMesh);
           pivot.add(mp);
           moons.push({ pivot: mp, speed: m.spd });
-          this.disposables.push(mg, mm);
+          this.disposables.push(mm);
         }
       }
 
       if (spec.hasRings && spec.ringInnerFactor && spec.ringOuterFactor) {
         const innerR = spec.visualRadius * spec.ringInnerFactor;
         const outerR = spec.visualRadius * spec.ringOuterFactor;
-        const ringGeo = new THREE.RingGeometry(innerR, outerR, 96);
-        // Remap UVs radially (u = 0 at inner radius -> 1 at outer radius) for crisp concentric bands
-        const posAttr = ringGeo.attributes.position;
-        const uvAttr = ringGeo.attributes.uv;
-        for (let i = 0; i < posAttr.count; i++) {
-          const vx = posAttr.getX(i);
-          const vy = posAttr.getY(i);
-          const rad = Math.hypot(vx, vy);
-          const u = (rad - innerR) / Math.max(1e-4, outerR - innerR);
-          uvAttr.setXY(i, u, 0.5);
-        }
-        ringGeo.rotateX(-Math.PI / 2);
+        const lowRingGeo = createRingGeometry(innerR, outerR, PLANET_LOD_SPECS.low.ringSegs);
+        const lowRingTex = createRingTextureForTier(spec.id === 'saturn', 'low', maxAniso);
+        ringGeosByTier = { low: lowRingGeo };
+        ringTexturesByTier = { low: lowRingTex };
 
-        const ringTex = createRingTexture(spec.id === 'saturn', maxAniso);
-        const ringMat = new THREE.MeshStandardMaterial({
-          map: ringTex,
+        ringMat = new THREE.MeshStandardMaterial({
+          map: lowRingTex,
           emissive: new THREE.Color(spec.id === 'saturn' ? 0xf5deb3 : 0xa5f3fc),
-          emissiveMap: ringTex,
+          emissiveMap: lowRingTex,
           emissiveIntensity: spec.id === 'saturn' ? 0.56 : 0.38,
           side: THREE.DoubleSide,
           transparent: true,
@@ -833,10 +1000,10 @@ export class SolarSystemEngine {
           metalness: 0.04,
           depthWrite: false,
         });
-        const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+        ringMesh = new THREE.Mesh(lowRingGeo, ringMat);
         ringMesh.renderOrder = 2;
         tiltGroup.add(ringMesh);
-        this.disposables.push(ringGeo, ringTex, ringMat);
+        this.disposables.push(lowRingGeo, lowRingTex, ringMat);
       }
 
       // Elliptical Keplerian orbit line
@@ -863,9 +1030,18 @@ export class SolarSystemEngine {
         pivot,
         tiltGroup,
         mesh,
+        standardMat,
+        texturesByTier,
+        ringMesh,
+        ringMat,
+        ringTexturesByTier,
+        ringGeosByTier,
         cloudsMesh,
+        atmoMesh,
         moons,
         orbitLine,
+        activeLod: 'low',
+        desiredLod: 'low',
       });
     }
   }
@@ -1029,7 +1205,9 @@ export class SolarSystemEngine {
     this.cometGroup.visible = this.params.showComet;
     this.cometOrbitLine.visible = this.params.showComet && this.params.showOrbits;
     if (this.earthMoonOrbitLine) {
-      this.earthMoonOrbitLine.visible = this.params.showOrbits;
+      const earthRig = this.planetRigs.get('earth');
+      const earthDetailed = earthRig ? earthRig.activeLod !== 'low' : false;
+      this.earthMoonOrbitLine.visible = this.params.showOrbits && earthDetailed;
     }
 
     for (const [id, rig] of this.planetRigs.entries()) {
@@ -1038,6 +1216,206 @@ export class SolarSystemEngine {
     }
     if (this.earthMoonSystemGroup) {
       this.earthMoonSystemGroup.scale.setScalar(this.params.planetScale);
+    }
+  }
+
+  private applyStandardPlanetLod(rig: PlanetRig, tier: PlanetLodTier): void {
+    rig.mesh.geometry = this.sphereGeoByTier[tier];
+
+    if (rig.spec.id === 'sun') {
+      rig.activeLod = tier;
+      return;
+    }
+
+    if (rig.standardMat && rig.texturesByTier) {
+      let tex = rig.texturesByTier[tier];
+      if (!tex) {
+        tex = createPlanetTextureForTier(rig.spec.id, tier, this.maxAnisotropy);
+        rig.texturesByTier[tier] = tex;
+        this.disposables.push(tex);
+      }
+      if (rig.standardMat.map !== tex) {
+        rig.standardMat.map = tex;
+        rig.standardMat.needsUpdate = true;
+      }
+    }
+
+    if (
+      rig.ringMesh &&
+      rig.ringMat &&
+      rig.ringTexturesByTier &&
+      rig.ringGeosByTier &&
+      rig.spec.ringInnerFactor &&
+      rig.spec.ringOuterFactor
+    ) {
+      let ringTex = rig.ringTexturesByTier[tier];
+      if (!ringTex) {
+        ringTex = createRingTextureForTier(rig.spec.id === 'saturn', tier, this.maxAnisotropy);
+        rig.ringTexturesByTier[tier] = ringTex;
+        this.disposables.push(ringTex);
+      }
+      if (rig.ringMat.map !== ringTex) {
+        rig.ringMat.map = ringTex;
+        rig.ringMat.emissiveMap = ringTex;
+        rig.ringMat.needsUpdate = true;
+      }
+
+      let ringGeo = rig.ringGeosByTier[tier];
+      if (!ringGeo) {
+        const innerR = rig.spec.visualRadius * rig.spec.ringInnerFactor;
+        const outerR = rig.spec.visualRadius * rig.spec.ringOuterFactor;
+        ringGeo = createRingGeometry(innerR, outerR, PLANET_LOD_SPECS[tier].ringSegs);
+        rig.ringGeosByTier[tier] = ringGeo;
+        this.disposables.push(ringGeo);
+      }
+      rig.ringMesh.geometry = ringGeo;
+    }
+
+    rig.activeLod = tier;
+  }
+
+  private attachEarthBundle(rig: PlanetRig, bundle: EarthMoonBundle): void {
+    const tier = bundle.tier;
+    this.earthSurfaceMaterial = bundle.earthMaterial;
+
+    rig.mesh.geometry = this.sphereGeoByTier[tier];
+    rig.mesh.material = bundle.earthMaterial;
+
+    if (rig.cloudsMesh) {
+      rig.cloudsMesh.geometry = this.sphereGeoByTier[tier];
+      rig.cloudsMesh.material = bundle.cloudMaterial;
+      rig.cloudsMesh.visible = true;
+    }
+    if (rig.atmoMesh) {
+      rig.atmoMesh.geometry = this.sphereGeoByTier[tier];
+      rig.atmoMesh.material = bundle.atmosphereMaterial;
+      rig.atmoMesh.visible = true;
+    }
+    if (this.earthMoonMesh) {
+      this.earthMoonMesh.geometry = this.moonGeoByTier[tier];
+      this.earthMoonMesh.material = bundle.moonMaterial;
+    }
+    if (this.earthMoonOrbitLine) {
+      this.earthMoonOrbitLine.visible = this.params.showOrbits;
+    }
+    rig.activeLod = tier;
+  }
+
+  private applyEarthLowLod(rig: PlanetRig): void {
+    if (!this.earthLowMaterials) return;
+    this.earthSurfaceMaterial = null;
+    rig.mesh.geometry = this.sphereGeoByTier.low;
+    rig.mesh.material = this.earthLowMaterials.earthMaterial;
+    if (rig.cloudsMesh) rig.cloudsMesh.visible = false;
+    if (rig.atmoMesh) rig.atmoMesh.visible = false;
+    if (this.earthMoonMesh) {
+      this.earthMoonMesh.geometry = this.moonGeoByTier.low;
+      this.earthMoonMesh.material = this.earthLowMaterials.moonMaterial;
+    }
+    if (this.earthMoonOrbitLine) {
+      this.earthMoonOrbitLine.visible = false;
+    }
+    rig.activeLod = 'low';
+  }
+
+  /**
+   * Distance-based game-engine LOD streaming:
+   * - Full zoom-out keeps all planets in fast low-pixelated LOD.
+   * - Zooming in smoothly upgrades nearby/focused planets to medium -> high HD geometry & textures,
+   *   with a 1-planet-per-frame upgrade budget and non-blocking row-sliced Earth/Moon streaming.
+   */
+  private updatePlanetLods(): void {
+    const upgradeCandidates: Array<{ rig: PlanetRig; target: PlanetLodTier; dist: number }> = [];
+
+    for (const rig of this.planetRigs.values()) {
+      const dist = this.camera.position.distanceTo(rig.pivot.position);
+      const effectiveRadius =
+        rig.spec.id === 'sun'
+          ? rig.spec.visualRadius
+          : rig.spec.visualRadius * this.params.planetScale;
+      const prioritizeHigh =
+        this.cameraTransitionActive &&
+        this.params.focusedBodyId !== 'sun' &&
+        rig.spec.id === this.params.focusedBodyId;
+
+      const target = computePlanetLodTier({
+        distance: dist,
+        effectiveRadius,
+        currentTier: rig.desiredLod,
+        prioritizeHigh,
+      });
+      rig.desiredLod = target;
+
+      if (rig.spec.id === 'earth') {
+        if (target === 'low') {
+          if (rig.activeLod !== 'low') {
+            this.applyEarthLowLod(rig);
+          }
+        } else {
+          // Immediately swap to already-loaded HD bundle if available while streaming higher tier
+          const existingBundle = this.earthLodStreamer.getBundle();
+          if (existingBundle && rig.activeLod === 'low') {
+            this.attachEarthBundle(rig, existingBundle);
+          }
+          if (this.earthLodStreamer.getLoadedTier() !== target) {
+            this.earthLodStreamer.requestTier(target);
+          }
+        }
+        continue;
+      }
+
+      if (target !== rig.activeLod) {
+        if (lodTierRank(target) < lodTierRank(rig.activeLod)) {
+          // Downgrades are free (swap back to cached low/medium proxy immediately)
+          this.applyStandardPlanetLod(rig, target);
+        } else {
+          upgradeCandidates.push({ rig, target, dist });
+        }
+      }
+    }
+
+    // Upgrade at most 1 non-Earth planet per frame (closest / focused first) so zooming never hitches
+    if (upgradeCandidates.length > 0) {
+      upgradeCandidates.sort((a, b) => {
+        const aFocus = a.rig.spec.id === this.params.focusedBodyId ? -1 : 0;
+        const bFocus = b.rig.spec.id === this.params.focusedBodyId ? -1 : 0;
+        if (aFocus !== bFocus) return aFocus - bFocus;
+        return a.dist - b.dist;
+      });
+      const budget = this.isSoftwareGl ? upgradeCandidates.length : 1;
+      for (let i = 0; i < Math.min(budget, upgradeCandidates.length); i++) {
+        const item = upgradeCandidates[i];
+        this.applyStandardPlanetLod(item.rig, item.target);
+      }
+    }
+
+    // Advance Earth/Moon row-sliced streaming job (non-blocking 48 rows/frame on GPU, immediate on software GL)
+    const earthRig = this.planetRigs.get('earth');
+    if (earthRig && earthRig.desiredLod !== 'low') {
+      const rowsBudget = this.isSoftwareGl ? 512 : 48;
+      const completedBundle = this.earthLodStreamer.step(rowsBudget);
+      if (completedBundle) {
+        this.attachEarthBundle(earthRig, completedBundle);
+      }
+    }
+
+    // Expose lightweight DOM data attributes for automated verification (no visible UI)
+    let highCount = 0;
+    let medCount = 0;
+    let lowCount = 0;
+    for (const rig of this.planetRigs.values()) {
+      if (rig.spec.id === 'sun') continue;
+      if (rig.activeLod === 'high') highCount++;
+      else if (rig.activeLod === 'medium') medCount++;
+      else lowCount++;
+    }
+    const focusedRig = this.planetRigs.get(this.params.focusedBodyId);
+    const focusedLod = focusedRig ? focusedRig.activeLod : 'low';
+    const summary = `low:${lowCount},med:${medCount},high:${highCount},earth:${earthRig?.activeLod ?? 'low'},focused:${focusedLod}`;
+    if (summary !== this.lastLodSummary) {
+      this.lastLodSummary = summary;
+      this.container.dataset.solarLod = summary;
+      this.container.dataset.solarFocusedLod = focusedLod;
     }
   }
 
@@ -1085,8 +1463,8 @@ export class SolarSystemEngine {
     if (!rig) return;
 
     if (id === 'sun') {
-      _targetCamPos.set(0, 38, 68);
-      _targetControlsTarget.set(0, -3.5, 0);
+      _targetCamPos.set(0, 92, 148);
+      _targetControlsTarget.set(0, -4.0, 0);
     } else {
       this.computeFocusPose(rig);
     }
@@ -1100,6 +1478,12 @@ export class SolarSystemEngine {
     } else {
       this.cameraTransitionActive = true;
     }
+
+    const op = computePlanetOrbitPosition(rig.spec, this.simDays);
+    this.callbacks.onTelemetryUpdated?.({
+      simDays: this.simDays,
+      focusedRadiusAU: op.radiusAU,
+    });
   }
 
   public setCameraPreset(preset: SolarSystemCameraPreset): void {
@@ -1282,7 +1666,7 @@ export class SolarSystemEngine {
     if (this.disposed) return;
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
-    this.pixelRatio = this.isSoftwareGl ? 0.85 : Math.min(window.devicePixelRatio || 1, 2);
+    this.pixelRatio = this.isSoftwareGl ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.5);
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
@@ -1336,6 +1720,11 @@ export class SolarSystemEngine {
 
   private tick = (): void => {
     if (this.disposed || this.contextLost) return;
+    if (document.hidden) {
+      this.lastNow = performance.now();
+      this.timeoutId = window.setTimeout(this.tick, 250);
+      return;
+    }
 
     const now = performance.now();
     const dt = Math.min(0.08, Math.max(0.001, (now - this.lastNow) * 0.001));
@@ -1384,6 +1773,7 @@ export class SolarSystemEngine {
     }
 
     this.controls.update();
+    this.updatePlanetLods();
     this.renderer.render(this.scene, this.camera);
     this.projectLabels();
 
@@ -1408,6 +1798,7 @@ export class SolarSystemEngine {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
+    this.earthLodStreamer.dispose();
     for (const item of this.disposables) {
       item.dispose();
     }
@@ -1415,6 +1806,7 @@ export class SolarSystemEngine {
 
     this.controls.dispose();
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
     }

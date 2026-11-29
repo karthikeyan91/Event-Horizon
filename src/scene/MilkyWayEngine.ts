@@ -435,7 +435,7 @@ export class MilkyWayEngine {
     this.params = { ...initialParams };
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareWebGL();
-    this.pixelRatio = this.isSoftwareGl ? 0.8 : Math.min(window.devicePixelRatio || 1, 2);
+    this.pixelRatio = this.isSoftwareGl ? 0.8 : Math.min(window.devicePixelRatio || 1, 1.5);
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
@@ -1298,7 +1298,7 @@ export class MilkyWayEngine {
     if (this.disposed) return;
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
-    this.pixelRatio = this.isSoftwareGl ? 0.8 : Math.min(window.devicePixelRatio || 1, 2);
+    this.pixelRatio = this.isSoftwareGl ? 0.8 : Math.min(window.devicePixelRatio || 1, 1.5);
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
@@ -1459,6 +1459,11 @@ export class MilkyWayEngine {
 
   private tick = (): void => {
     if (this.disposed || this.contextLost) return;
+    if (document.hidden) {
+      this.lastNow = performance.now();
+      this.timeoutId = window.setTimeout(this.tick, 250);
+      return;
+    }
 
     const now = performance.now();
     const dt = Math.min(0.08, Math.max(0.001, (now - this.lastNow) * 0.001));
@@ -1534,6 +1539,7 @@ export class MilkyWayEngine {
 
     this.controls.dispose();
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
     }

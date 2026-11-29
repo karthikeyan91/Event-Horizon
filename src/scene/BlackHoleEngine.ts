@@ -209,7 +209,7 @@ export class BlackHoleEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 0.5 : Math.min(window.devicePixelRatio || 1, 2)
+      this.isSoftwareGl ? 0.5 : Math.min(window.devicePixelRatio || 1, 1.25)
     );
 
     const width = Math.max(1, container.clientWidth);
@@ -1369,6 +1369,11 @@ export class BlackHoleEngine {
 
   private tick = (): void => {
     if (this.disposed) return;
+    if (document.hidden) {
+      this.lastTimestamp = performance.now();
+      this.frameId = window.setTimeout(this.tick, 250);
+      return;
+    }
 
     const now = performance.now();
     const rawDt = (now - this.lastTimestamp) / 1000;
@@ -1547,6 +1552,7 @@ export class BlackHoleEngine {
     this.envRenderTarget?.dispose();
     this.controls.dispose();
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
 
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

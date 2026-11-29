@@ -261,8 +261,8 @@ export const SOLAR_SYSTEM_CAMERA_PRESETS: SolarSystemCameraPreset[] = [
   {
     id: 'overview',
     label: 'System Overview',
-    position: [0, 38, 68],
-    target: [0, -3.5, 0],
+    position: [0, 92, 148],
+    target: [0, -4.0, 0],
     focusBodyId: 'sun',
   },
   {
@@ -275,7 +275,7 @@ export const SOLAR_SYSTEM_CAMERA_PRESETS: SolarSystemCameraPreset[] = [
   {
     id: 'topdown',
     label: 'Ecliptic Top-Down',
-    position: [0.01, 108, 6.0],
+    position: [0.01, 175, 10.0],
     target: [0, -3.0, 0],
     focusBodyId: 'sun',
   },

@@ -215,7 +215,11 @@ export function TopTelemetryBar({
                   <div className="flex items-baseline gap-1 whitespace-nowrap">
                     <span className="text-slate-500">r</span>
                     <span data-testid="metric-solar-au" className="text-slate-100 font-medium">
-                      {(solarTelemetry?.focusedRadiusAU ?? solarFocusedBody.semiMajorAxisAU).toFixed(2)} AU
+                      {(solarTelemetry && solarTelemetry.focusedRadiusAU > 0
+                        ? solarTelemetry.focusedRadiusAU
+                        : solarFocusedBody.semiMajorAxisAU
+                      ).toFixed(2)}{' '}
+                      AU
                     </span>
                   </div>
                   <span className="text-slate-700" aria-hidden="true">
